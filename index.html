@@ -212,7 +212,17 @@ function csvToBulk(input){
 function showBulkPreview(){const file=document.getElementById('bulkFile').files[0];const raw=document.getElementById('bulkText').value.trim();if(file){const reader=new FileReader();reader.onload=()=>{bulkRows=csvToBulk(String(reader.result||''));renderBulkPreview()};reader.onerror=()=>toast('File CSV gagal dibaca. Coba simpan ulang sebagai UTF-8 CSV.');reader.readAsText(file);return}bulkRows=parseBulkText(raw);renderBulkPreview()}
 function renderBulkPreview(){const area=document.getElementById('bulkPreviewArea');const valid=bulkRows.filter(x=>x.question&&x.options.length===4&&x.options.every(Boolean)&&['A','B','C','D'].includes(x.correct)&&Number.isInteger(x.points)&&x.points>0);area.innerHTML='<div class="tag '+(valid.length===bulkRows.length&&valid.length?'green':'red')+'">'+valid.length+' dari '+bulkRows.length+' soal valid</div>'+(valid.length?'<div class="small muted" style="margin-top:8px">'+valid.slice(0,5).map((x,i)=>(i+1)+'. '+esc(x.question)+' · Kunci '+x.correct).join('<br>')+(valid.length>5?'<br>… dan '+(valid.length-5)+' soal lainnya':'')+'</div>':'<p class="small muted">Format belum valid. Pastikan setiap soal punya pertanyaan, opsi A–D, kunci, dan poin.</p>');document.getElementById('bulkSave').disabled=!valid.length||valid.length!==bulkRows.length;bulkRows=valid}document.getElementById('bulkPreview').onclick=showBulkPreview;document.getElementById('bulkFile').onchange=()=>{document.getElementById('bulkText').value='';showBulkPreview()};document.getElementById('bulkSave').onclick=async()=>{if(!bulkRows.length)return;const button=document.getElementById('bulkSave');button.disabled=true;button.textContent='Menyimpan…';let order=(qs||[]).length;for(const x of bulkRows){order++;const {data,error}=await sb.from('marawis_quiz_questions').insert({quiz_id:Number(id),created_by:user.id,question_text:x.question,question_type:'mcq',points:x.points,sort_order:order,options:x.options}).select().single();if(error){toast('Gagal pada soal '+order+': '+error.message);button.disabled=false;button.textContent='Simpan semua soal';return}const {error:ae}=await sb.from('marawis_quiz_answers').insert({question_id:data.id,correct_index:['A','B','C','D'].indexOf(x.correct)});if(ae){toast('Soal '+order+' tersimpan tetapi kunci gagal: '+ae.message);button.disabled=false;button.textContent='Simpan semua soal';return}}toast(bulkRows.length+' soal berhasil ditambahkan');manageQuiz(id)};document.getElementById('questionForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const order=(qs||[]).length+1;const payload={quiz_id:Number(id),created_by:user.id,question_text:f.get('question'),question_type:f.get('type'),points:Number(f.get('points')),sort_order:order,options:f.get('type')==='mcq'?[f.get('a'),f.get('b'),f.get('c'),f.get('d')]:[],sample_answer:f.get('sample')||null,rubric:f.get('rubric')||null};const {data,error}=await sb.from('marawis_quiz_questions').insert(payload).select().single();if(error){toast(error.message);return}if(f.get('type')==='mcq'){const {error:ae}=await sb.from('marawis_quiz_answers').insert({question_id:data.id,correct_index:Number(f.get('correct'))});if(ae){await sb.from('marawis_quiz_questions').delete().eq('id',data.id);toast('Gagal menyimpan kunci: '+ae.message);return}}toast('Soal berhasil disimpan');manageQuiz(id)};app.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{const a=b.dataset.action;if(a==='live'){monitorExamLive(id)}else if(a==='publish'){const {error}=await sb.from('marawis_quizzes').update({published:!q.published}).eq('id',id);if(error)toast(error.message);else manageQuiz(id)}else if(a==='release'){const {error}=await sb.from('marawis_quizzes').update({results_released:!q.results_released}).eq('id',id);if(error)toast(error.message);else{toast(q.results_released?'Publikasi nilai ditarik.':'Nilai berhasil dirilis ke peserta.');manageQuiz(id)}}else if(a.startsWith('delq-')){if(confirm('Hapus soal ini?')){const qid=a.split('-')[1];await sb.from('marawis_quiz_answers').delete().eq('question_id',qid);const {error}=await sb.from('marawis_quiz_questions').delete().eq('id',qid);if(error)toast(error.message);else manageQuiz(id)}}})}
 let examCameraStream=null,examLiveChannel=null,examStudentPeers=new Map(),examStudentIceQueue=new Map(),adminLiveChannel=null,adminLivePeers=new Map(),adminLiveIceQueue=new Map(),adminLiveQuiz=null;
-const rtcConfig={iceServers:[{urls:'stun:stun.l.google.com:19302'},{urls:'stun:stun1.l.google.com:19302'}]};
+let rtcConfig={iceServers:[{urls:'stun:stun.relay.metered.ca:80'}]};
+let rtcConfigLoaded=false;
+async function loadRtcConfig(){
+ if(rtcConfigLoaded)return rtcConfig;
+ const {data,error}=await sb.functions.invoke('exam-ice-servers');
+ if(error)throw new Error('Konfigurasi TURN gagal dimuat: '+error.message);
+ if(!Array.isArray(data?.iceServers)||!data.iceServers.length)throw new Error('Konfigurasi ICE dari server tidak valid.');
+ rtcConfig={iceServers:data.iceServers};
+ rtcConfigLoaded=true;
+ return rtcConfig;
+}
 function sendLiveSignal(channel,payload){if(channel)channel.send({type:'broadcast',event:'signal',payload})}
 function stopExamCamera(){
  if(examLiveChannel){sb.removeChannel(examLiveChannel);examLiveChannel=null}
@@ -245,6 +255,7 @@ async function joinExamLive(quizId){
 async function startExam(id){
  submitting=false;lastViolationAt=0;stopExamCamera();
  if(!confirm('UJIAN DENGAN PENGAWASAN KAMERA LIVE\\n\\nKamera akan aktif dan dapat dilihat langsung oleh Pengurus/Pembina yang sedang membuka ruang pengawasan ujian ini. Audio tidak digunakan. Video tidak direkam atau disimpan.\\n\\nAktifkan mode Jangan Ganggu di Android agar notifikasi aplikasi lain tidak mengganggu ujian. Perpindahan aplikasi atau hilangnya fokus dapat tercatat sebagai pelanggaran.\\n\\nLanjutkan dan aktifkan kamera?'))return;
+ try{await loadRtcConfig()}catch(e){toast(e.message||'Konfigurasi koneksi LIVE gagal dimuat.');return}
  if(!navigator.mediaDevices?.getUserMedia){toast('Browser tidak mendukung kamera. Ujian ini membutuhkan kamera aktif.');return}
  try{examCameraStream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:false})}catch(e){toast('Kamera tidak dapat diaktifkan. Izinkan akses kamera untuk mengikuti ujian LIVE.');stopExamCamera();return}
  const {data:qs,error}=await sb.from('marawis_quiz_questions').select('id,question_text,options,question_type,points,sort_order').eq('quiz_id',id).order('sort_order');
@@ -260,6 +271,7 @@ async function startExam(id){
 }
 async function monitorExamLive(quizId){
  if(!isAdmin())return;
+ try{await loadRtcConfig()}catch(e){toast(e.message||'Konfigurasi koneksi LIVE gagal dimuat.');return}
  if(adminLiveChannel){sb.removeChannel(adminLiveChannel);adminLiveChannel=null}
  adminLivePeers.forEach(pc=>pc.close());adminLivePeers.clear();adminLiveQuiz=quizId;
  const {data:q}=await sb.from('marawis_quizzes').select('title').eq('id',quizId).maybeSingle();
