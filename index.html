@@ -394,7 +394,9 @@ async function confirmSubmit(){
 async function submitExam(auto){document.body.classList.remove('exam-lock');stopExamCamera();if(submitting&&session===null)return;submitting=true;clearInterval(tick);clearTimeout(saveTimer);const {error:saveError}=await sb.rpc('save_marawis_exam_progress',{p_session_id:session.session_id,p_answers:answers,p_warnings:warnings});if(saveError&& !auto){submitting=false;toast(saveError.message);return}const {data,error}=await sb.rpc('submit_marawis_exam_session',{p_session_id:session.session_id});if(error){submitting=false;toast(error.message);return}session=null;resultScreen(data,auto)}
 async function resultScreen(r,auto){const {data:q}=await sb.from('marawis_quizzes').select('result_release_mode,results_released').eq('id',activeQuiz).maybeSingle();const visible=q?.result_release_mode!=='manual'||q?.results_released===true;shell('<main class="wrap"><div class="card result-hero"><span class="tag green">UJIAN TERKUMPUL</span><h2 style="font:800 25px Manrope;margin:18px 0 5px">'+(auto?'Waktu ujian berakhir':'Jawaban berhasil dikumpulkan')+'</h2>'+(visible?'<div class="result-score">'+(r.final_score??r.score)+'</div><p class="muted">Nilai akhir · '+r.total_questions+' soal</p>':'<div class="tag red" style="margin:22px auto">NILAI BELUM DIRILIS</div><p class="muted">Jawaban sudah terkumpul. Nilai akan terlihat setelah Pengurus/Pembina merilis hasil.</p>')+'<p class="muted small">'+(r.review_status==='pending'?'Terdapat soal esai yang menunggu penilaian pengurus/pembina.':'Penilaian pilihan ganda telah selesai.')+'</p>'+btn('Kembali ke dashboard','home')+'</div></main>');document.querySelector('[data-action=home]').onclick=dashboard}
 async function results(){
- const {data:attempts,error}=await sb.from('marawis_quiz_attempts').select('*').order('submitted_at',{ascending:false});
+ let attemptsQuery=sb.from('marawis_quiz_attempts').select('*').order('submitted_at',{ascending:false});
+ if(!isAdmin())attemptsQuery=attemptsQuery.eq('user_id',user.id);
+ const {data:attempts,error}=await attemptsQuery;
  if(error){toast(error.message);return}
  if(!isAdmin()){
   const qids=[...new Set((attempts||[]).map(a=>a.quiz_id))];
