@@ -240,7 +240,7 @@ function csvToBulk(input){
 }
 function showBulkPreview(){const file=document.getElementById('bulkFile').files[0];const raw=document.getElementById('bulkText').value.trim();if(file){const reader=new FileReader();reader.onload=()=>{bulkRows=csvToBulk(String(reader.result||''));renderBulkPreview()};reader.onerror=()=>toast('File CSV gagal dibaca. Coba simpan ulang sebagai UTF-8 CSV.');reader.readAsText(file);return}bulkRows=parseBulkText(raw);renderBulkPreview()}
 function renderBulkPreview(){const area=document.getElementById('bulkPreviewArea');const valid=bulkRows.filter(x=>x.question&&x.options.length===4&&x.options.every(Boolean)&&['A','B','C','D'].includes(x.correct)&&Number.isInteger(x.points)&&x.points>0);area.innerHTML='<div class="tag '+(valid.length===bulkRows.length&&valid.length?'green':'red')+'">'+valid.length+' dari '+bulkRows.length+' soal valid</div>'+(valid.length?'<div class="small muted" style="margin-top:8px">'+valid.slice(0,5).map((x,i)=>(i+1)+'. '+esc(x.question)+' · Kunci '+x.correct).join('<br>')+(valid.length>5?'<br>… dan '+(valid.length-5)+' soal lainnya':'')+'</div>':'<p class="small muted">Format belum valid. Pastikan setiap soal punya pertanyaan, opsi A–D, kunci, dan poin.</p>');document.getElementById('bulkSave').disabled=!valid.length||valid.length!==bulkRows.length;bulkRows=valid}document.getElementById('bulkPreview').onclick=showBulkPreview;document.getElementById('bulkFile').onchange=()=>{document.getElementById('bulkText').value='';showBulkPreview()};document.getElementById('bulkSave').onclick=async()=>{if(!bulkRows.length)return;const button=document.getElementById('bulkSave');button.disabled=true;button.textContent='Menyimpan…';let order=(qs||[]).length;for(const x of bulkRows){order++;const {data,error}=await sb.from('marawis_quiz_questions').insert({quiz_id:Number(id),created_by:user.id,question_text:x.question,question_type:'mcq',points:x.points,sort_order:order,options:x.options}).select().single();if(error){toast('Gagal pada soal '+order+': '+error.message);button.disabled=false;button.textContent='Simpan semua soal';return}const {error:ae}=await sb.from('marawis_quiz_answers').insert({question_id:data.id,correct_index:['A','B','C','D'].indexOf(x.correct)});if(ae){toast('Soal '+order+' tersimpan tetapi kunci gagal: '+ae.message);button.disabled=false;button.textContent='Simpan semua soal';return}}toast(bulkRows.length+' soal berhasil ditambahkan');manageQuiz(id)};document.getElementById('questionForm').onsubmit=async e=>{e.preventDefault();const f=new FormData(e.target);const order=(qs||[]).length+1;const payload={quiz_id:Number(id),created_by:user.id,question_text:f.get('question'),question_type:f.get('type'),points:Number(f.get('points')),sort_order:order,options:f.get('type')==='mcq'?[f.get('a'),f.get('b'),f.get('c'),f.get('d')]:[],sample_answer:f.get('sample')||null,rubric:f.get('rubric')||null};const {data,error}=await sb.from('marawis_quiz_questions').insert(payload).select().single();if(error){toast(error.message);return}if(f.get('type')==='mcq'){const {error:ae}=await sb.from('marawis_quiz_answers').insert({question_id:data.id,correct_index:Number(f.get('correct'))});if(ae){await sb.from('marawis_quiz_questions').delete().eq('id',data.id);toast('Gagal menyimpan kunci: '+ae.message);return}}toast('Soal berhasil disimpan');manageQuiz(id)};app.querySelectorAll('[data-action]').forEach(b=>b.onclick=async()=>{const a=b.dataset.action;if(a==='setup'){editQuizSetup(id)}else if(a==='live'){monitorExamLive(id)}else if(a==='publish'){const {error}=await sb.from('marawis_quizzes').update({published:!q.published}).eq('id',id);if(error)toast(error.message);else manageQuiz(id)}else if(a==='release'){const {error}=await sb.from('marawis_quizzes').update({results_released:!q.results_released}).eq('id',id);if(error)toast(error.message);else{toast(q.results_released?'Publikasi nilai ditarik.':'Nilai berhasil dirilis ke peserta.');manageQuiz(id)}}else if(a.startsWith('delq-')){if(confirm('Hapus soal ini?')){const qid=a.split('-')[1];await sb.from('marawis_quiz_answers').delete().eq('question_id',qid);const {error}=await sb.from('marawis_quiz_questions').delete().eq('id',qid);if(error)toast(error.message);else manageQuiz(id)}}})}
-let examCameraStream=null,examLiveChannel=null,examStudentPeers=new Map(),examStudentIceQueue=new Map(),adminLiveChannel=null,adminLivePeers=new Map(),adminLiveIceQueue=new Map(),adminLiveQuiz=null;
+let examCameraStream=null,examCameraGuard=null,examCameraLossHandled=false,examLiveChannel=null,examStudentPeers=new Map(),examStudentIceQueue=new Map(),adminLiveChannel=null,adminLivePeers=new Map(),adminLiveIceQueue=new Map(),adminLiveQuiz=null;
 let rtcConfig={iceServers:[{urls:'stun:stun.relay.metered.ca:80'}]};
 let rtcConfigLoaded=false;
 async function loadRtcConfig(){
@@ -253,7 +253,28 @@ async function loadRtcConfig(){
  return rtcConfig;
 }
 function sendLiveSignal(channel,payload){if(channel)channel.send({type:'broadcast',event:'signal',payload})}
+function watchExamCamera(){
+ const track=examCameraStream?.getVideoTracks?.()[0];
+ if(!track||track.readyState!=='live'||!track.enabled)throw new Error('Kamera tidak aktif. Ujian tidak dapat dimulai.');
+ examCameraLossHandled=false;
+ const fail=reason=>{
+  if(examCameraLossHandled||!session||submitting)return;
+  examCameraLossHandled=true;
+  toast('Kamera wajib aktif. Ujian dihentikan karena kamera terputus.');
+  registerViolation(reason);
+  if(!submitting)submitExam(true);
+ };
+ track.onended=()=>fail('Kamera dimatikan atau terputus saat ujian');
+ track.onmute=()=>fail('Kamera berhenti mengirim video saat ujian');
+ examCameraGuard=setInterval(()=>{
+  if(!session||submitting)return;
+  const current=examCameraStream?.getVideoTracks?.()[0];
+  if(!current||current.readyState!=='live'||!current.enabled)fail('Kamera tidak lagi aktif saat ujian');
+ },1000);
+}
 function stopExamCamera(){
+ if(examCameraGuard){clearInterval(examCameraGuard);examCameraGuard=null}
+ examCameraLossHandled=false;
  if(examLiveChannel){sb.removeChannel(examLiveChannel);examLiveChannel=null}
  examStudentPeers.forEach(pc=>pc.close());examStudentPeers.clear();
  if(examCameraStream){examCameraStream.getTracks().forEach(t=>t.stop());examCameraStream=null}
@@ -293,7 +314,7 @@ async function startExam(id){
  const {data:s,error:se}=await sb.rpc('start_marawis_exam',{p_quiz_id:Number(id)});
  if(se){stopExamCamera();toast(se.message);return}
  activeQuiz=id;session=s;questions=qs;answers=s.answers||{};warnings=s.warnings||0;current=0;
- try{await joinExamLive(id)}catch(e){await sb.rpc('submit_marawis_exam_session',{p_session_id:session.session_id});session=null;stopExamCamera();toast(e.message||'Pengawasan LIVE gagal dimulai.');dashboard();return}
+ try{await joinExamLive(id);watchExamCamera()}catch(e){await sb.rpc('submit_marawis_exam_session',{p_session_id:session.session_id});session=null;stopExamCamera();toast(e.message||'Pengawasan LIVE gagal dimulai.');dashboard();return}
  renderExam();
  const wrap=document.createElement('div');wrap.id='examCameraPreview';wrap.style.cssText='position:fixed;right:12px;bottom:12px;z-index:1000;width:132px;background:#13243b;color:#fff;border:2px solid #fff;border-radius:14px;padding:6px;box-shadow:0 8px 28px #14233b55;font:600 10px DM Sans;text-align:center';
  wrap.innerHTML='<video autoplay muted playsinline style="display:block;width:100%;aspect-ratio:4/3;object-fit:cover;border-radius:9px;background:#26364d"></video><span style="display:block;padding:5px 0 1px">● LIVE ke pengawas · tidak direkam</span>';
