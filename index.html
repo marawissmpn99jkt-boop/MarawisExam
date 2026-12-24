@@ -258,12 +258,14 @@ async function loadRtcConfig(){
 function sendLiveSignal(channel,payload){if(channel)channel.send({type:'broadcast',event:'signal',payload})}
 function showExamAnnouncement(message){
  const old=document.getElementById('examAnnouncementBanner');if(old)old.remove();
- const banner=document.createElement('div');banner.id='examAnnouncementBanner';
- banner.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:12000;width:min(560px,calc(100vw - 24px));background:#14243b;color:#fff;border:1px solid #8ca7ff;border-radius:16px;padding:15px 17px;box-shadow:0 14px 45px #09172b55;font:600 13px DM Sans;line-height:1.55';
- const title=document.createElement('div');title.textContent='📢 INFORMASI PENGAWAS';title.style.cssText='font-size:10px;font-weight:900;letter-spacing:1.1px;color:#b9c9ff;margin-bottom:5px';
- const body=document.createElement('div');body.textContent=message;body.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
- banner.append(title,body);document.body.appendChild(banner);
- setTimeout(()=>banner.remove(),12000);
+ const overlay=document.createElement('div');overlay.id='examAnnouncementBanner';
+ overlay.style.cssText='position:fixed;inset:0;z-index:2147483000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(5,12,25,.94);color:#fff;text-align:center;font-family:DM Sans,system-ui,sans-serif';
+ const panel=document.createElement('div');panel.style.cssText='width:min(760px,100%);padding:clamp(28px,7vw,64px) 22px;border:2px solid #9bb4ff;border-radius:26px;background:linear-gradient(145deg,#172b4b,#0b1425);box-shadow:0 24px 90px #0009';
+ const title=document.createElement('div');title.textContent='📢 INFORMASI DARI PENGAWAS';title.style.cssText='font-size:clamp(15px,3vw,22px);font-weight:900;letter-spacing:2px;color:#b9c9ff;margin-bottom:24px';
+ const body=document.createElement('div');body.textContent=message;body.style.cssText='font-size:clamp(24px,5vw,44px);font-weight:800;line-height:1.35;white-space:pre-wrap;overflow-wrap:anywhere';
+ const note=document.createElement('div');note.textContent='Ujian akan dilanjutkan otomatis';note.style.cssText='margin-top:28px;font-size:13px;color:#c4cee0';
+ panel.append(title,body,note);overlay.appendChild(panel);document.body.appendChild(overlay);
+ setTimeout(()=>{if(overlay.isConnected)overlay.remove()},7000);
 }
 function watchExamCamera(){
  const track=examCameraStream?.getVideoTracks?.()[0];
@@ -295,11 +297,10 @@ function stopExamCamera(){
 async function joinExamLive(quizId){
  const topic='exam-live:'+quizId;
  examLiveChannel=sb.channel(topic,{config:{private:true,presence:{key:user.id},broadcast:{self:false}}});
- examLiveChannel.on('broadcast',{event:'exam-announcement'},async({payload})=>{
+ examLiveChannel.on('broadcast',{event:'exam-announcement'},({payload})=>{
   if(!session||!payload?.from||typeof payload.message!=='string')return;
   const message=payload.message.trim();if(!message||message.length>300)return;
-  const {data:sender}=await sb.from('profiles').select('role').eq('id',payload.from).maybeSingle();
-  if(sender&&['pengurus','pembina'].includes(sender.role))showExamAnnouncement(message);
+  showExamAnnouncement(message);
  });
  examLiveChannel.on('broadcast',{event:'viewer-request'},async({payload})=>{
   if(!examCameraStream||payload?.to!==user.id)return;
@@ -349,10 +350,13 @@ async function monitorExamLive(quizId){
  const grid=document.getElementById('liveGrid');
  const channel=sb.channel('exam-live:'+quizId,{config:{private:true,presence:{key:user.id},broadcast:{self:false}}});
  adminLiveChannel=channel;
+ const sendButton=document.getElementById('sendExamAnnouncement');
+ sendButton.disabled=true;sendButton.textContent='Menghubungkan…';
  document.getElementById('sendExamAnnouncement').onclick=async()=>{
   const input=document.getElementById('examAnnouncementInput');const button=document.getElementById('sendExamAnnouncement');
   const message=(input?.value||'').trim();if(!message){toast('Tulis informasi terlebih dahulu.');return}
   if(message.length>300){toast('Pesan maksimal 300 karakter.');return}
+  if(channel.state!=='joined'){toast('Ruang LIVE belum tersambung. Tunggu sebentar lalu coba lagi.');return}
   button.disabled=true;button.textContent='Mengirim…';
   try{
    const result=await channel.send({type:'broadcast',event:'exam-announcement',payload:{from:user.id,message,created_at:new Date().toISOString()}});
@@ -377,7 +381,7 @@ async function monitorExamLive(quizId){
    sendLiveSignal(channel,{from:user.id,to:payload.from,kind:'answer',description:pc.localDescription});
   }else if(payload.kind==='candidate'){const pc=adminLivePeers.get(payload.from);if(pc){if(pc.remoteDescription)await pc.addIceCandidate(payload.candidate).catch(()=>{});else{const queued=adminLiveIceQueue.get(payload.from)||[];queued.push(payload.candidate);adminLiveIceQueue.set(payload.from,queued)}}}
  });
- channel.subscribe(state=>{if(state==='SUBSCRIBED'){channel.track({user_id:user.id,name:profile.full_name||profile.email,role:profile.role,camera:'viewer'});refresh()}else if(state==='CHANNEL_ERROR'||state==='TIMED_OUT')toast('Koneksi ruang LIVE gagal. Periksa izin Realtime Supabase.')});
+ channel.subscribe(state=>{if(state==='SUBSCRIBED'){sendButton.disabled=false;sendButton.textContent='Kirim ke semua';channel.track({user_id:user.id,name:profile.full_name||profile.email,role:profile.role,camera:'viewer'});refresh()}else if(state==='CHANNEL_ERROR'||state==='TIMED_OUT'){sendButton.disabled=true;sendButton.textContent='LIVE terputus';toast('Koneksi ruang LIVE gagal. Periksa izin Realtime Supabase.')}});
 }
 const MAX_WARNINGS=3;let lastViolationAt=0,submitting=false;
 function registerViolation(reason){
