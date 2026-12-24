@@ -405,7 +405,7 @@ async function issueCertificate(attemptId){
  document.querySelector('[data-action="download-certificate"]').onclick=downloadCertificateImage;
  document.querySelector('[data-action="share-certificate"]').onclick=()=>shareCertificate(data.verification_token);
  const qr=document.getElementById('certificateQr');
- if(window.QRCode) new QRCode(qr,{text:verifyUrl,width:112,height:112,colorDark:'#172b45',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.M});
+ if(window.QRCode){new QRCode(qr,{text:verifyUrl,width:112,height:112,colorDark:'#172b45',colorLight:'#ffffff',correctLevel:QRCode.CorrectLevel.M});qr.querySelectorAll('canvas,img').forEach(el=>{el.style.width='112px';el.style.height='112px';el.style.maxWidth='100%';el.style.maxHeight='100%';el.style.display='block'})}
  else qr.innerHTML='<span style="font-size:10px;color:#53627a">Kode verifikasi: '+esc(data.verification_token)+'</span>';
 }
 async function downloadCertificateImage(){
