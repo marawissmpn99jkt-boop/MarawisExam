@@ -256,6 +256,15 @@ async function loadRtcConfig(){
  return rtcConfig;
 }
 function sendLiveSignal(channel,payload){if(channel)channel.send({type:'broadcast',event:'signal',payload})}
+function showExamAnnouncement(message){
+ const old=document.getElementById('examAnnouncementBanner');if(old)old.remove();
+ const banner=document.createElement('div');banner.id='examAnnouncementBanner';
+ banner.style.cssText='position:fixed;top:14px;left:50%;transform:translateX(-50%);z-index:12000;width:min(560px,calc(100vw - 24px));background:#14243b;color:#fff;border:1px solid #8ca7ff;border-radius:16px;padding:15px 17px;box-shadow:0 14px 45px #09172b55;font:600 13px DM Sans;line-height:1.55';
+ const title=document.createElement('div');title.textContent='📢 INFORMASI PENGAWAS';title.style.cssText='font-size:10px;font-weight:900;letter-spacing:1.1px;color:#b9c9ff;margin-bottom:5px';
+ const body=document.createElement('div');body.textContent=message;body.style.cssText='white-space:pre-wrap;overflow-wrap:anywhere';
+ banner.append(title,body);document.body.appendChild(banner);
+ setTimeout(()=>banner.remove(),12000);
+}
 function watchExamCamera(){
  const track=examCameraStream?.getVideoTracks?.()[0];
  if(!track||track.readyState!=='live'||!track.enabled)throw new Error('Kamera tidak aktif. Ujian tidak dapat dimulai.');
@@ -286,6 +295,12 @@ function stopExamCamera(){
 async function joinExamLive(quizId){
  const topic='exam-live:'+quizId;
  examLiveChannel=sb.channel(topic,{config:{private:true,presence:{key:user.id},broadcast:{self:false}}});
+ examLiveChannel.on('broadcast',{event:'exam-announcement'},async({payload})=>{
+  if(!session||!payload?.from||typeof payload.message!=='string')return;
+  const message=payload.message.trim();if(!message||message.length>300)return;
+  const {data:sender}=await sb.from('profiles').select('role').eq('id',payload.from).maybeSingle();
+  if(sender&&['pengurus','pembina'].includes(sender.role))showExamAnnouncement(message);
+ });
  examLiveChannel.on('broadcast',{event:'viewer-request'},async({payload})=>{
   if(!examCameraStream||payload?.to!==user.id)return;
   const viewerId=payload.from;const old=examStudentPeers.get(viewerId);if(old)old.close();
@@ -329,11 +344,25 @@ async function monitorExamLive(quizId){
  if(adminLiveChannel){sb.removeChannel(adminLiveChannel);adminLiveChannel=null}
  adminLivePeers.forEach(pc=>pc.close());adminLivePeers.clear();adminLiveQuiz=quizId;
  const {data:q}=await sb.from('marawis_quizzes').select('title').eq('id',quizId).maybeSingle();
- shell('<main class="wrap"><div class="section-head"><div><span class="tag green">PENGAWASAN LANGSUNG</span><h2>'+esc(q?.title||'Ujian')+'</h2><p>Kamera peserta yang mengizinkan dan sedang aktif akan muncul di bawah ini.</p></div>'+btn('Kembali ke ujian','back','btn outline')+'</div><div class="card"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><b>Peserta terhubung</b><span id="liveCount" class="tag">Menghubungkan…</span></div><div id="liveGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:16px"><div class="empty">Menunggu kamera peserta…</div></div><p class="muted small" style="margin-top:14px">Video dikirim langsung melalui koneksi WebRTC ant perangkat. Tidak ada perekaman atau penyimpanan video. Kualitas/ketersediaan koneksi bergantung pada jaringan peserta dan pengawas.</p></div></main>');
+ shell('<main class="wrap"><div class="section-head"><div><span class="tag green">PENGAWASAN LANGSUNG</span><h2>'+esc(q?.title||'Ujian')+'</h2><p>Kamera peserta yang mengizinkan dan sedang aktif akan muncul di bawah ini.</p></div>'+btn('Kembali ke ujian','back','btn outline')+'</div><div class="card"><div style="display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap"><b>Peserta terhubung</b><span id="liveCount" class="tag">Menghubungkan…</span></div><div style="margin:16px 0;padding:15px;border:1px solid #dfe6f2;border-radius:15px;background:#f8faff"><b style="display:block;margin-bottom:7px">📢 Siaran informasi ke semua peserta</b><p class="muted small" style="margin:0 0 10px">Pesan akan langsung muncul di layar peserta yang sedang mengerjakan ujian ini. Gunakan hanya untuk instruksi teknis atau pengumuman resmi, bukan petunjuk jawaban.</p><div style="display:flex;gap:8px;flex-wrap:wrap"><input id="examAnnouncementInput" maxlength="300" placeholder="Tulis informasi untuk seluruh peserta…" style="flex:1;min-width:180px;border:1px solid #d9e1ee;border-radius:10px;padding:12px;background:white"><button type="button" id="sendExamAnnouncement" class="btn">Kirim ke semua</button></div></div><div id="liveGrid" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:16px"><div class="empty">Menunggu kamera peserta…</div></div><p class="muted small" style="margin-top:14px">Video dikirim langsung melalui koneksi WebRTC ant perangkat. Tidak ada perekaman atau penyimpanan video. Kualitas/ketersediaan koneksi bergantung pada jaringan peserta dan pengawas.</p></div></main>');
  document.querySelector('[data-action=back]').onclick=()=>manageQuiz(quizId);
  const grid=document.getElementById('liveGrid');
  const channel=sb.channel('exam-live:'+quizId,{config:{private:true,presence:{key:user.id},broadcast:{self:false}}});
  adminLiveChannel=channel;
+ document.getElementById('sendExamAnnouncement').onclick=async()=>{
+  const input=document.getElementById('examAnnouncementInput');const button=document.getElementById('sendExamAnnouncement');
+  const message=(input?.value||'').trim();if(!message){toast('Tulis informasi terlebih dahulu.');return}
+  if(message.length>300){toast('Pesan maksimal 300 karakter.');return}
+  button.disabled=true;button.textContent='Mengirim…';
+  try{
+   const result=await channel.send({type:'broadcast',event:'exam-announcement',payload:{from:user.id,message,created_at:new Date().toISOString()}});
+   if(result==='ok'){input.value='';toast('Informasi terkirim ke peserta yang sedang ujian.')}
+   else toast('Pesan belum terkirim. Status: '+String(result||'tidak diketahui'));
+  }catch(e){toast('Gagal mengirim informasi: '+(e.message||'koneksi bermasalah'))}
+  button.disabled=false;button.textContent='Kirim ke semua';
+ };
+ document.getElementById('examAnnouncementInput').addEventListener('keydown',e=>{if(e.key==='Enter'){e.preventDefault();document.getElementById('sendExamAnnouncement').click()}});
+
  const refresh=()=>{const state=channel.presenceState();const people=Object.values(state).flat().filter(p=>p.user_id&&p.user_id!==user.id&&p.role==='anggota');document.getElementById('liveCount')?.replaceChildren(document.createTextNode(people.length+' peserta terhubung'));if(!people.length&&grid&&!adminLivePeers.size)grid.innerHTML='<div class="empty">Belum ada peserta dengan kamera LIVE aktif.</div>';people.forEach(p=>{if(!document.getElementById('live-'+p.user_id)){const card=document.createElement('div');card.className='card';card.id='live-'+p.user_id;card.style.padding='12px';card.innerHTML='<video autoplay playsinline muted style="width:100%;aspect-ratio:4/3;object-fit:cover;background:#17263b;border-radius:12px"></video><b style="display:block;margin-top:8px"></b><span class="muted small">Menghubungkan kamera…</span>';card.querySelector('b').textContent=p.name||'Peserta';grid.appendChild(card)}channel.send({type:'broadcast',event:'viewer-request',payload:{from:user.id,to:p.user_id}})});};
  channel.on('presence',{event:'sync'},refresh);
  channel.on('broadcast',{event:'signal'},async({payload})=>{
